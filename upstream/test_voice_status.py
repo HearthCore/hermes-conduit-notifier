@@ -59,6 +59,10 @@ board.parent.mkdir(parents=True, exist_ok=True)
 with sqlite3.connect(board) as db:
     db.execute("CREATE TABLE tasks(id, assignee, status, created_at)")
     db.execute("INSERT INTO tasks VALUES('a','default','scheduled',1),('b','other','running',2)")
+# A database alone is a stub (including after board removal).
+assert read("kanban", board="team")["state"] == "unsupported"
+kanban_db.write_board_metadata("team", name="Team")
+assert any(meta["slug"] == "team" for meta in kanban_db.list_boards(include_archived=False))
 result = read("kanban", board="team")
 assert [r["status"] for r in result["items"]] == ["scheduled"], result
 os.environ["HERMES_KANBAN_DB"] = str(home / "kanban.db")
