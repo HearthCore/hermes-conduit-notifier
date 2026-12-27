@@ -66,7 +66,10 @@ def _query(path, sql, params):
 
 def _rows(home, kind, board, limit):
     if kind == "session":
-        from hermes_cli import active_sessions
+        try:
+            from hermes_cli import active_sessions
+        except ImportError as exc:
+            raise ValueError("No active session registry") from exc
 
         # The public snapshot prunes the registry on disk. Use only its
         # liveness check on a private copy. Never infer activity from state.db.
@@ -91,7 +94,10 @@ def _rows(home, kind, board, limit):
                       (*store.ACTIVE, limit + 1))
         return rows, store.STATUSES
 
-    from hermes_constants import profile_name_for_home
+    try:
+        from hermes_constants import profile_name_for_home
+    except ImportError as exc:
+        raise ValueError("No canonical profile lookup") from exc
 
     profile = profile_name_for_home(home)
     if not isinstance(profile, str) or not profile.strip():
