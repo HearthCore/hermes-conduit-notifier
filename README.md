@@ -5226,6 +5226,27 @@ device that allows them, the last one synced:
 | POST | `/api/plugins/conduit_push/voice-tools/read` with `{reader, tool, args}` | `{ok, result}`, the tool's answer; 404 when the user doesn't let that mode read it |
 | GET | `/api/plugins/conduit_push/voice-context?reader=<mode>` | `{ok, context}`: lines for the call's start, where the user is (the saved place or area of the latest fix of the last 6 hours, never coordinates, never while paused) and their phone's battery, CarPlay and Focus, as shared; `""` when nothing is allowed or fresh |
 
+GPT-Live can also ask this signed-in endpoint for Hermes status. This is
+off by default. To share status with OpenAI for one profile, place
+`{"voice_readers":["gpt-live"],"boards":["team"]}` in that profile's
+`conduit/voice-status.json`, replacing `team` with an allowed board slug.
+Omit boards for sessions and workstreams alone. Remove the file to revoke
+access on the next read. Phone sharing grants no access to these tools.
+
+- `conduit_list_sessions` lists up to 20 leases held by live processes.
+  A lease alone says nothing about whether a turn is running.
+- `conduit_list_workstreams` lists up to 50 open workstreams, active first.
+- `conduit_list_kanban` requires an explicit allowed `board` and lists up
+  to 50 non-archived tasks assigned to this profile's canonical name.
+
+Each accepts an optional integer `limit`. The client receives opaque refs
+and statuses only. The result includes the source, read time, snapshot age
+in seconds (stale after five seconds), and bounds including `has_more`.
+Age measures the read, not time since the last task update. Treat
+`partial` as incomplete and `unsupported` as unavailable, including on
+hosts lacking strict session liveness or canonical profile lookup.
+These reads do not use the sealed phone endpoint or the guest call lane.
+
 Each store is read as its agent tool reads it, through another profile's
 store when that one shares with this host's other profiles, and each read, the briefing's
 included, is logged as that mode's call: in the store's read log where it

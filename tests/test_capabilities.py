@@ -166,6 +166,9 @@ def test_every_capability_names_a_served_route_family():
         "shortcut-inbox": "/inbox/",
         "voice-tools": "/voice-tools",
         "voice-readers": "/voice-context",
+        "voice-read-sessions": "/voice-tools/read",
+        "voice-read-workstreams": "/voice-tools/read",
+        "voice-read-kanban": "/voice-tools/read",
         "location-sync": "/location/",
         # A fresh lookup is the location status route's `locate` answer.
         "location-locate": "/location/status",

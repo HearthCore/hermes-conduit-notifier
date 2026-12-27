@@ -275,6 +275,9 @@ ROUTE_CAPABILITIES = (
     # /voice-tools?reader=, POST /voice-tools/read and GET /voice-context
     # (Conduit for desktop's calls).
     "voice-readers",
+    "voice-read-sessions",
+    "voice-read-workstreams",
+    "voice-read-kanban",
     "phone-sync",
     "phone-alarms",
     "phone-contacts",
