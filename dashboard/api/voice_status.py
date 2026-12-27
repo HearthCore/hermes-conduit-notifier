@@ -43,11 +43,14 @@ def discover(reader, ticket):
         return []
     tools = []
     for name, (kind, maximum, description) in TOOLS.items():
-        props = {"limit": {"type": "integer", "minimum": 1, "maximum": maximum}}
+        # Desktop gptLiveRule always illustrates the marker with an action.
+        props = {"action": {"type": "string", "enum": ["overview"]},
+                 "limit": {"type": "integer", "minimum": 1, "maximum": maximum}}
         required = []
         if kind == "kanban":
             if not scope[1]:
                 continue
+            description += " Always include board in the JSON object."
             props["board"] = {"type": "string", "enum": scope[1]}
             required.append("board")
         tools.append({"name": name, "key": "hermes", "description": description,
@@ -111,8 +114,9 @@ def read(reader, ticket, body):
     name = body["tool"]
     kind, maximum, _ = TOOLS.get(name, ("unknown", 0, ""))
     args = body.get("args", {})
-    allowed = {"limit", "board"} if kind == "kanban" else {"limit"}
+    allowed = {"action", "limit", "board"} if kind == "kanban" else {"action", "limit"}
     if (set(body) - {"reader", "tool", "args"} or not isinstance(args, dict) or set(args) - allowed
+            or args.get("action", "overview") != "overview"
             or (kind == "kanban" and (not isinstance(args.get("board"), str) or not args["board"]))):
         raise core.TokenError(400, "Invalid voice status arguments")
     limit = args.get("limit", maximum)
@@ -149,7 +153,7 @@ def read(reader, ticket, body):
     result = list(items.values())[:limit]
     core.logger.info("Conduit GPT-Live status: %s (%s)", kind, state)
     return {"state": "stale" if stale and state == "ok" else state, "items": result,
-            "source": {"kind": kind, "id": source, "at": start},
+            "source": {"host": "Hermes", "kind": kind, "id": source, "at": start},
             "freshness": {"as_of": start, "age_s": age, "ttl_s": TTL, "stale": stale},
             "bounds": {"limit": limit, "returned": len(result), "has_more": more,
                        "truncated_at": limit if more else None}}

@@ -51,7 +51,7 @@ def test_unbound_or_foreign_ticket(shared, principal):
 
 
 @pytest.mark.parametrize("args", [[], "x", {"limit": True}, {"limit": 0}, {"limit": 21},
-                                  {"limit": 1.5}, {"profile": "other"}, {"board": "team"}])
+                                  {"action": "stop"}, {"limit": 1.5}, {"profile": "other"}, {"board": "team"}])
 def test_invalid_args(shared, args):
     assert read(shared, "sessions", args).status_code == 400
 
@@ -95,8 +95,9 @@ def test_workstream_projection_and_stale(shared, tmp_path, monkeypatch):
     before = path.read_bytes()
     clock = iter([100, 131])
     monkeypatch.setattr(api.voice_status, "time", SimpleNamespace(time=lambda: next(clock)))
-    response = read(shared, "workstreams")
+    response = read(shared, "workstreams", {"action": "overview"})
     result = response.json()["result"]
+    assert result["source"]["host"] == "Hermes"
     assert result["state"] == "stale" and result["freshness"]["stale"]
     assert [r["status"] for r in result["items"]] == ["running", "done"]
     assert not result["bounds"]["has_more"]
