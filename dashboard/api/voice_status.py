@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import os
+import re
+import stat
 import sqlite3
 import time
 from contextlib import closing
@@ -13,28 +17,65 @@ from . import chat_tasks, core
 
 TOOLS = {
     "conduit_list_sessions": ("session", 20, "Live session leases on this profile, not saved chats or proof of a running turn."),
-    "conduit_list_workstreams": ("workstream", 50, "Open workstreams on this profile, including finished work awaiting review."),
+    "conduit_list_workstreams": ("workstream", 50, "Stored open workstream statuses. Running is not proof of a live worker."),
     "conduit_list_kanban": ("kanban", 50, "Non-archived tasks assigned to this profile on one allowed board."),
 }
 TTL = 5
 DENIED = "The user doesn't let this voice mode read that here"
 
 
+def _file(root, path):
+    """Require one ordinary file at the exact requested data path."""
+    if not path.is_relative_to(root) or path.resolve(strict=True) != path:
+        raise ValueError
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError
+    return info
+
+
+def _json_file(home, path):
+    info = _file(home, path)
+    with path.open("rb") as stream:
+        if not os.path.samestat(info, os.fstat(stream.fileno())):
+            raise ValueError
+        raw = stream.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        raise ValueError
+    return json.loads(raw)
+
+
+def _identity(home):
+    try:
+        from hermes_constants import get_default_hermes_root, profile_name_for_home
+    except ImportError as exc:
+        raise ValueError from exc
+    root = Path(get_default_hermes_root())
+    profile = profile_name_for_home(home)
+    if not isinstance(profile, str) or not profile.strip() or Path(profile).name != profile:
+        raise ValueError
+    expected = root if profile == "default" else root / "profiles" / profile
+    if home != expected or home.resolve(strict=True) != home:
+        raise ValueError
+    return root, profile
+
+
 def _sharing(reader, ticket):
     if reader != "gpt-live":
         return None
     home = Path(core._calls_home())
-    if ticket is not None and not core._home_matches(home, ticket):
+    if ticket is not None and (not ticket or Path(ticket) != home):
         return None
     # Phone/health sharing never grants access to Hermes data.
     try:
-        sharing = json.loads((home / "conduit" / "voice-status.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        _identity(home)
+        sharing = _json_file(home, home / "conduit" / "voice-status.json")
+    except (OSError, ValueError, RuntimeError, TypeError):
         return None
     if not core._plugin_package_module("voice_readers").lets(sharing, reader):
         return None
     boards = sharing.get("boards")
-    return home, boards if isinstance(boards, list) and all(isinstance(b, str) for b in boards) else []
+    return home, boards if isinstance(boards, list) and all(_slug(b) for b in boards) else []
 
 
 def discover(reader, ticket):
@@ -59,53 +100,95 @@ def discover(reader, ticket):
     return tools
 
 
-def _query(path, sql, params):
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-        return db.execute(sql, params).fetchall()
+def _slug(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", value)
+
+
+def _board_path(root, board):
+    # Worker pins can make a list of distinct slugs all point at one DB.
+    if not _slug(board) or any(os.environ.get(k) for k in ("HERMES_KANBAN_DB", "HERMES_KANBAN_HOME")):
+        raise ValueError
+    expected = (root if board == "default" else root / "kanban" / "boards" / board) / "kanban.db"
+    boards = chat_tasks._boards()
+    path, = [path for slug, _, path in boards if slug == board]
+    if path != expected:
+        raise ValueError
+    info = _file(root, path)
+    for slug, _, other in boards:
+        if slug != board:
+            try:
+                if os.path.samestat(info, other.stat()):
+                    raise ValueError
+            except FileNotFoundError:
+                continue  # Hermes lists default even before its DB exists.
+    return path
+
+
+def _query(root, path, sql, params):
+    info = _file(root, path)
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = path.with_name(path.name + suffix)
+        if sidecar.is_symlink() or sidecar.exists():
+            _file(root, sidecar)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        rows = db.execute(sql, params).fetchall()
+        if not os.path.samestat(info, _file(root, path)):
+            raise ValueError
+        return rows
+
+
+def _leases(home):
+    try:
+        from hermes_cli import active_sessions
+    except ImportError as exc:
+        raise ValueError from exc
+
+    # _read_entries chmods files and snapshot can rewrite the registry.
+    # Validate a private copy, then use the host's release and identity filters.
+    path = home / "runtime" / "active_sessions.json"
+    data = _json_file(home, path)
+    entries = data["entries"] if isinstance(data, dict) else data
+    if not isinstance(entries, list) or len(entries) > 1024:
+        raise ValueError
+    seen = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError
+        for field in ("lease_id", "session_id"):
+            if not isinstance(entry.get(field), str) or not entry[field].strip():
+                raise ValueError
+        if entry["lease_id"] in seen:
+            raise ValueError
+        seen.add(entry["lease_id"])
+        for field, cls in (("surface", str), ("track_liveness", bool), ("metadata", dict)):
+            if field in entry and not isinstance(entry[field], cls):
+                raise ValueError
+        start = entry.get("process_start_time")
+        if (type(entry.get("pid")) is not int or entry["pid"] <= 0
+                or type(start) not in (float, int) or not math.isfinite(start) or start <= 0):
+            raise ValueError
+    visible = active_sessions._without_queued_releases(path, entries)
+    return active_sessions._prune_dead(visible, strict=True)
 
 
 def _rows(home, kind, board, limit):
     if kind == "session":
-        try:
-            from hermes_cli import active_sessions
-        except ImportError as exc:
-            raise ValueError("No active session registry") from exc
-
-        # The public snapshot prunes the registry on disk. Use only its
-        # liveness check on a private copy. Never infer activity from state.db.
-        path = home / "runtime" / "active_sessions.json"
-        with path.open("rb") as stream:
-            raw = stream.read(1024 * 1024 + 1)
-        if len(raw) > 1024 * 1024:
-            raise ValueError
-        data = json.loads(raw)
-        entries = data["entries"] if isinstance(data, dict) else data
-        if not isinstance(entries, list) or len(entries) > 1024:
-            raise ValueError
-        live = active_sessions._prune_dead(entries, strict=True)
-        return [(entry["session_id"], "leased") for entry in live], {"leased"}
+        return [(entry["session_id"], "leased") for entry in _leases(home)], {"leased"}
     if kind == "workstream":
         store = core._plugin_package_module("work_store")
         # app_list can sweep/restart work and Store can migrate its schema.
         marks = ", ".join("?" for _ in store.ACTIVE)
-        rows = _query(store.path_for(home),
+        rows = _query(home, store.path_for(home),
                       "SELECT ref,status FROM work WHERE kind='workstream' AND closed_at=0 "
                       f"ORDER BY (status IN ({marks})) DESC, updated_at DESC,ref LIMIT ?",
                       (*store.ACTIVE, limit + 1))
         return rows, store.STATUSES
 
-    try:
-        from hermes_constants import profile_name_for_home
-    except ImportError as exc:
-        raise ValueError("No canonical profile lookup") from exc
-
-    profile = profile_name_for_home(home)
-    if not isinstance(profile, str) or not profile.strip():
-        raise ValueError
-    path, = [path for slug, _, path in chat_tasks._boards() if slug == board]
-    rows = _query(path, "SELECT id,status FROM tasks WHERE assignee=? COLLATE BINARY "
+    root, profile = _identity(home)
+    path = _board_path(root, board)
+    rows = _query(root, path, "SELECT id,status FROM tasks WHERE assignee=? COLLATE BINARY "
                   "AND status != 'archived' ORDER BY created_at DESC,id LIMIT ?", (profile, limit + 1))
-    return rows, {"todo", "ready", "running", "blocked", "review", "done", "failed", "triage", "cancelled"}
+    return rows, {"todo", "ready", "running", "blocked", "review", "done", "failed", "triage", "cancelled", "scheduled"}
 
 
 def _ref(*parts):
@@ -159,7 +242,8 @@ def read(reader, ticket, body):
     result = list(items.values())[:limit]
     core.logger.info("Conduit GPT-Live status: %s (%s)", kind, state)
     return {"state": "stale" if stale and state == "ok" else state, "items": result,
-            "source": {"host": "Hermes", "kind": kind, "id": source, "at": start},
+            "source": {"host": "Hermes", "kind": kind, "id": source, "at": start,
+                       "evidence": "process_lease" if kind == "session" else "persisted_status"},
             "freshness": {"as_of": start, "age_s": age, "ttl_s": TTL, "stale": stale},
             "bounds": {"limit": limit, "returned": len(result), "has_more": more,
                        "truncated_at": limit if more else None}}
