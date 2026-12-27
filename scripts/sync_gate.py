@@ -10,8 +10,11 @@ import sys
 import tempfile
 import urllib.request
 
+FETCH_PROTOCOL = "https"
 FORK = "HearthCore/hermes-conduit-notifier"
 OFFICIAL = "kaishi00/hermes-conduit-notifier"
+POLICY_FILES = (".github/workflows", ".github/scripts", "scripts/sync_gate.py",
+                "scripts/release_notes.py", "tests/test_sync_gate.py")
 RELEASE_FILES = ("plugin.yaml", "dashboard/manifest.json", "CHANGELOG.md")
 
 spec = importlib.util.spec_from_file_location("release_notes", Path(__file__).with_name("release_notes.py"))
@@ -34,22 +37,53 @@ def verify_repository():
         raise ValueError("unexpected fork or official parent")
 
 
+def fetch_main(run, name):
+    run("-c", "http.followRedirects=false", "fetch", "--no-tags", "--quiet",
+        "https://github.com/" + name + ".git", "refs/heads/main")
+    return run("rev-parse", "FETCH_HEAD").decode().strip()
+
+
 def verify_sync(repo, base, head, merge):
     verify_repository()
-    # Fetch only the canonical branch, in a separate, non-shallow object store.
-    # A commit lookup by SHA alone can find objects from other forks.
+    # Fresh full histories. No candidate config, replace refs, grafts, templates,
+    # external merge drivers, URL rewrites, credentials or inherited Git options.
     with tempfile.TemporaryDirectory() as tmp:
-        git(tmp, "init", "--quiet", "--bare")
-        git(tmp, "-c", "http.followRedirects=false", "fetch", "--quiet", "--no-tags",
-            "https://github.com/" + OFFICIAL + ".git", "refs/heads/main")
-        if base == head or head.encode() not in git(tmp, "rev-list", "--first-parent", "FETCH_HEAD").splitlines():
-            raise ValueError("head is not an official mainline advance")
-        git(tmp, "merge-base", "--is-ancestor", base, head)
-        tree = git(tmp, "rev-parse", head + "^{tree}")
-        for revision in (head, merge):
-            if git(repo, "rev-parse", revision + "^{tree}") != tree:
-                raise ValueError("candidate tree differs from upstream")
-        print("Verified official fast-forward", base, head, tree.decode().strip())
+        env = {"PATH": os.defpath, "HOME": tmp, "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1",
+               "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": FETCH_PROTOCOL}
+
+        def run(*args):
+            return subprocess.run(["git", "--no-replace-objects", "-C", tmp, *args], env=env,
+                                  check=True, stdout=subprocess.PIPE, timeout=120).stdout
+
+        run("init", "--quiet", "--bare", "--template=")
+        tip = fetch_main(run, OFFICIAL)
+        # Check membership before fetching any fork objects. An arbitrary SHA
+        # lookup can find commits from other repositories in the fork network.
+        mainline = run("rev-list", "--first-parent", tip).decode().splitlines()
+        if head not in mainline or run("rev-parse", head + "^{tree}") != git(repo, "rev-parse", head + "^{tree}"):
+            raise ValueError("head is not the exact official mainline commit")
+        if fetch_main(run, FORK) != base:
+            raise ValueError("fork main moved or does not match the event")
+
+        # The latest incorporated official commit is the anchor, even after
+        # the fork lands local patches. Multiple or off-mainline bases fail.
+        anchors = run("merge-base", "--all", base, tip).decode().splitlines()
+        if len(anchors) != 1 or anchors[0] not in mainline or mainline.index(head) >= mainline.index(anchors[0]):
+            raise ValueError("not a strict advance from a unique official anchor")
+        anchor = anchors[0]
+        if run("merge-base", "--all", base, head).decode().splitlines() != [anchor]:
+            raise ValueError("ambiguous integration base")
+
+        # A conflict returns nonzero even when Git emits a tree. Never use
+        # that tree or accept a hand resolution supplied by a PR.
+        tree = run("merge-tree", "--write-tree", base, head).decode().strip()
+        if tree != git(repo, "rev-parse", merge + "^{tree}").decode().strip():
+            raise ValueError("preview differs from the deterministic integration")
+        for source, paths in ((base, POLICY_FILES), (head, RELEASE_FILES)):
+            if run("ls-tree", "-rz", source, "--", *paths) != run("ls-tree", "-rz", tree, "--", *paths):
+                raise ValueError("policy or release metadata differs from its trusted source")
+        print("Verified official integration", anchor, base, head, tree)
 
 
 def export_metadata(repo, merge, root):
@@ -98,4 +132,4 @@ if __name__ == "__main__":
     except Exception as error:
         # Do not echo candidate-controlled text as workflow commands.
         sys.exit(f"Release policy rejected the PR ({type(error).__name__}). "
-                 "Check ordinary change notes or verify an exact official fast-forward.")
+                 "Check ordinary change notes or verify an exact official integration.")
