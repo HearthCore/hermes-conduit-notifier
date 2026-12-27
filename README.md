@@ -6488,11 +6488,12 @@ keeps it.
   ...}`, capability `pulse_acted_chat`), and Pulse's check after Do it
   reads it there, in the bot's profile.
 - **Do it past a poor chat** (plugin 0.228+). A card from a messaging
-  platform's chat (iMessage, Telegram and the like) or a chat quiet for
-  three days carries `do_it_elsewhere` (`"gateway"` or `"idle"`) in the
-  feed, and Conduit's Do it opens a new chat, or Settings > Pulse's bot,
-  with a line naming the source chat; a long press still picks the card's
-  own chat. `POST /pulse/acted` takes `"new_chat": true` for a new chat,
+  platform's chat (iMessage, Telegram and the like), a chat quiet for
+  three days or a scheduled job's run carries `do_it_elsewhere`
+  (`"gateway"`, `"idle"` or `"cron"`) in the feed, and Conduit's Do it
+  opens a new chat, or Settings > Pulse's bot, with a line naming the
+  source chat; a long press still picks the card's own chat, except a
+  job's run, where Hermes refuses messages. `POST /pulse/acted` takes `"new_chat": true` for a new chat,
   and a named `chat` for a card from a chat too; Pulse's check reads that
   chat, and the source chat with the rest (capability
   `pulse_do_it_elsewhere`).
@@ -6500,9 +6501,10 @@ keeps it.
   it done (Pulse's check read it done), cards of the same kind carry
   `do_it_like` in the feed for 60 days: `{"route": "bot", "profile": ...}`
   for the bot whose Bot Chat Do it used, `"new"` for a new chat or `"own"`
-  for the card's own chat. Conduit's Do it goes there first, saying "like
+  for the card's own chat (never on a card from a scheduled job's run).
+  Conduit's Do it goes there first, saying "like
   last time"; Settings > Pulse's choice applies when there's none, and a
-  long press still lists every place.
+  long press still lists every place Do it can go.
 - **Cards as picks** (plugin 0.150+). Every report, look ahead and
   follow-up card is a checked pick: a headline, at most one more sentence,
   a shape with its facts (`date`, `due`, `runs`, `promise`, `status`,
@@ -7361,6 +7363,18 @@ the time it was for, and a repeating one only within three hours. Each guest
 can keep 50. Revoking a guest, their leaving, or taking the bot away from them
 deletes them, and giving the bot back doesn't bring them back.
 
+A guest can also use the bots you share from their Apple Watch, away from
+their iPhone too (with the Conduit update). They turn it on in Conduit on
+their iPhone. The Watch joins as a device of its own, with keys it makes
+itself, through a one-time invite the iPhone asks for (`guest.watch`), good for
+ten minutes; the iPhone's keys never go to it. It has the same bots, limits and
+approvals as the guest's other devices, and can't let another device in. It
+shows in your guest's devices. It ends when they turn it off on the iPhone,
+when you remove it or the iPhone, and with a revoke; leaving on the Watch ends
+only the Watch. If you remove only the Watch, the guest can turn it on again
+while their iPhone still has access. Reminders come to the iPhone, never to the
+Watch alone.
+
 Revoking a guest ends them on every device at once: a reply they're waiting
 on stops, their reminders go, and nothing they send is answered after. Their Private chats stay
 (still Private) unless you ask for them to go too. Removing one of their
@@ -7383,7 +7397,8 @@ running it again, or the dashboard's next start, finishes it.
 Guests reach your Hermes through the rooms mailbox (above), with keys of their
 own: they never learn the inbox your Links use, and the mailbox only ever
 sees sealed envelopes. Conduit manages guests with these routes:
-`POST /guests/invites`, `GET /guests`, `PATCH /guests/{id}`,
+`POST /guests/invites`, `GET /guests` (its `shared_sessions` say which guest
+started each Shared chat, for the owner's chat lists), `PATCH /guests/{id}`,
 `DELETE /guests/{id}` (`?delete_chats=1` deletes their Private chats),
 `DELETE /guests/{id}/devices/{device}`, `DELETE /guests/{id}/allowed`
 (`?bot=&pattern=`) and `GET /guests/chat-authors?ids=`. Each refusal names
@@ -7409,6 +7424,14 @@ with `live`. How a call works:
   The guest gets no key, and OpenAI refuses any event the guest's device sends.
   The owner's ChatGPT sign-in is never used for a guest, and only OpenAI's own
   API is.
+- A Watch has no WebRTC, so its `guest.live` says `audio: "host"` instead of an
+  offer. This host then joins the call with the helper the owner's own Watch calls
+  use and passes the sound on, sealed, through the push relay
+  (`dashboard/api/guest_watch_live.py`). `guest.bots` lists the feature `watch-live`
+  where that can work: the profile is paired and the helper is already set up. The
+  relay grant is for sound alone, a Watch away for 45 seconds ends the call, and one
+  runs at a time per paired profile, since the relay carries two links a host and
+  the other is for the owner's own Watch.
 - What the voice hands over comes back as `guest.live.turn` and runs as an
   ordinary guest turn: the guest's tools, Shared or Private rules, daily
   messages and approvals, which only a tap on the guest's screen answers. Its
