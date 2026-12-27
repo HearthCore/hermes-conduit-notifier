@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Request, Response
 
-from . import core
+from . import core, voice_status
 
 logger = core.logger
 router = core.router
@@ -377,7 +377,7 @@ def _reading_profile(home: Any) -> str:
         return ""
 
 
-def signed_in_voice_tools(reader: str) -> Dict[str, Any]:
+def signed_in_voice_tools(reader: str, ticket=None) -> Dict[str, Any]:
     reader = _reader(reader)
     tools: List[Dict[str, Any]] = []
     for key, (store, module, device_id, _) in _signed_in_sources(reader).items():
@@ -387,16 +387,19 @@ def signed_in_voice_tools(reader: str) -> Dict[str, Any]:
         elif module.voice_shared(store, device_id):
             tools.append({"name": module.TOOL_NAME, "key": key, "description": module.voice_description(),
                           "parameters": module.voice_parameters()})
+    tools.extend(voice_status.discover(reader, ticket))
     return {"tools": tools}
 
 
-def signed_in_voice_read(body: Any) -> Dict[str, Any]:
+def signed_in_voice_read(body: Any, ticket=None) -> Dict[str, Any]:
     if not isinstance(body, dict):
         raise core.TokenError(400, "Expected a JSON object")
     reader = _reader(body.get("reader"))
     name, args = body.get("tool"), body.get("args")
     if not isinstance(name, str) or not name:
         raise core.TokenError(400, "Expected a tool name")
+    if name.startswith("conduit_list_"):
+        return {"result": voice_status.read(reader, ticket, body)}
     for key, (store, module, device_id, reading) in _signed_in_sources(reader).items():
         if key == "phone":
             if name in module.voice_tools(store, device_id):
@@ -441,23 +444,27 @@ async def get_voice_context(response: Response, reader: Optional[str] = None,
 
 @router.post("/voice-tools/read")
 async def post_voice_tools_read(request: Request, response: Response, profile: Optional[str] = None) -> Dict[str, Any]:
+    profile = await core._conduit_route_profile_no_store(request, profile)
     await core._scoped_acquire(_voice_tools_limiter, profile)
     body = await core._read_json_body(request, VOICE_TOOLS_MAX_BODY_BYTES)
-    return await _voice_tools_route(response, profile, lambda: signed_in_voice_read(body), "read")
+    ticket = core._native_ticket_home(request)
+    return await _voice_tools_route(response, profile, lambda: signed_in_voice_read(body, ticket), "read")
 
 
 @router.get("/voice-tools")
-async def get_voice_tools(response: Response, profile: Optional[str] = None, health_device: Optional[str] = None,
+async def get_voice_tools(request: Request, response: Response, profile: Optional[str] = None, health_device: Optional[str] = None,
                           location_device: Optional[str] = None,
                           phone_device: Optional[str] = None, reader: Optional[str] = None) -> Dict[str, Any]:
     """The tools a call may use. Conduit names its own device in each store
     (``*_device``), so it's offered only what that device's reads can answer."""
     response.headers["Cache-Control"] = "no-store"
+    profile = await core._conduit_route_profile_no_store(request, profile)
     await core._scoped_acquire(_voice_tools_limiter, profile)
     if reader is not None:
         # A signed-in call (Conduit for desktop): only what the user lets its
         # mode read.
-        return await _voice_tools_route(response, profile, lambda: signed_in_voice_tools(reader), "list")
+        ticket = core._native_ticket_home(request)
+        return await _voice_tools_route(response, profile, lambda: signed_in_voice_tools(reader, ticket), "list")
     devices = {"health": health_device, "location": location_device, "phone": phone_device}
     return await _voice_tools_route(response, profile, lambda: voice_tools_list(devices), "list")
 

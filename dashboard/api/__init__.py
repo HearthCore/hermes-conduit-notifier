@@ -44,6 +44,7 @@ MODULES = (
     "linked_rooms",
     "link_asks",
     "pulse",
+    "voice_status",
     "phone_data",
     "watch_memory",
     "watch_tools",
