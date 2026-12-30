@@ -50,10 +50,23 @@ jobs:
           cache-dependency-path: tests/requirements.txt
 
       - name: No version edits, change notes readable
-        # PRs never bump the plugin version: they add a note in changes/, and
-        # release.yml makes the version after the merge (changes/README.md).
         if: github.event_name == 'pull_request'
-        run: python3 scripts/release_notes.py check --base HEAD^1
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          MERGE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          policy=$(mktemp -d)
+          git show HEAD^1:scripts/release_notes.py > "$policy/release_notes.py"
+          if git cat-file -e HEAD^1:scripts/sync_gate.py 2>/dev/null; then
+            git show HEAD^1:scripts/sync_gate.py > "$policy/sync_gate.py"
+            python3 -I "$policy/sync_gate.py"
+          else
+            # Bootstrap and older bases have no exception.
+            python3 -I "$policy/release_notes.py" --root "$PWD" check --base HEAD^1
+          fi
 
       - uses: actions/setup-node@v5
         with:
